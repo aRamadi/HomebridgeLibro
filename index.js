@@ -146,8 +146,14 @@ class PetLibroPlatform {
   }
   
   async ensureAuthenticated() {
+    if (this.reauthPromise) {
+      return this.reauthPromise;
+    }
     if (!this.accessToken || Date.now() >= this.tokenExpiry) {
-      await this.refreshAuthToken();
+      // Share one refresh/login between concurrent callers: a second login would
+      // sign out the first.
+      this.reauthPromise = this.refreshAuthToken().finally(() => { this.reauthPromise = null; });
+      return this.reauthPromise;
     }
   }
   
@@ -193,6 +199,57 @@ class PetLibroPlatform {
     }
   }
   
+  /**
+   * POST to the PetLibro API and return `data`. If PetLibro has signed us out
+   * (for example because the same account logged in elsewhere), log in again
+   * and retry once.
+   */
+  async apiPost(path, body, opts = {}, retried = false) {
+    await this.ensureAuthenticated();
+    let response;
+    try {
+      response = await axios.post(`${this.baseUrl}${path}`, body || {}, {
+        headers: {
+          ...PETLIBRO_CLIENT_HEADERS,
+          'Content-Type': 'application/json',
+          'token': this.accessToken,
+          'timezone': this.config.timezone || 'America/New_York'
+        },
+        timeout: opts.timeout || 10000
+      });
+    } catch (error) {
+      if (error.response && error.response.status === 401 && !retried) {
+        await this.reauthenticate();
+        return this.apiPost(path, body, opts, true);
+      }
+      throw error;
+    }
+
+    const data = response.data;
+    if (data && data.code === 0) {
+      return data.data;
+    }
+    if (opts.allowEmpty && (typeof data === 'number' || data === 0 || data === '' || data == null)) {
+      return data;
+    }
+    const msg = (data && (data.msg || data.message)) || 'Unknown error';
+    if (!retried && data && (data.code === 1009 || /login|token|auth/i.test(msg))) {
+      this.log.warn(`PetLibro session expired (${msg}); logging in again`);
+      await this.reauthenticate();
+      return this.apiPost(path, body, opts, true);
+    }
+    throw new Error(`${path}: ${msg} (code: ${data && data.code})`);
+  }
+
+  /** Log in again, sharing one attempt between concurrent callers. */
+  reauthenticate() {
+    if (!this.reauthPromise) {
+      this.accessToken = null;
+      this.reauthPromise = this.authenticate().finally(() => { this.reauthPromise = null; });
+    }
+    return this.reauthPromise;
+  }
+
   async discoverDevices() {
     try {
       // Authenticate first
@@ -262,6 +319,9 @@ class PetLibroPlatform {
   }
 }
 
+// HomeKit accessory for one PetLibro feeder. Besides the original "feed" switch it
+// shows food level, dispenser problems, battery, desiccant life and switches for
+// the feeding schedule, indicator light and sounds, kept fresh by polling.
 class PetLibroFeeder {
   constructor(platform, accessory, device) {
     this.platform = platform;
@@ -269,107 +329,305 @@ class PetLibroFeeder {
     this.log = platform.log;
     this.config = platform.config;
     this.device = device;
-    
-    // Extract device info
+    this.hap = platform.api.hap;
+
     this.deviceId = device.deviceSn || device.device_id || device.deviceId || device.id || device.serial;
     this.name = device.deviceName || device.device_name || device.name || 'Pet Feeder';
     this.model = device.productName || device.product_name || device.model || 'Smart Feeder';
-    
-    // Set accessory information
-    this.accessory.getService(this.platform.api.hap.Service.AccessoryInformation)
-      .setCharacteristic(this.platform.api.hap.Characteristic.Manufacturer, 'PetLibro')
-      .setCharacteristic(this.platform.api.hap.Characteristic.Model, this.model)
-      .setCharacteristic(this.platform.api.hap.Characteristic.SerialNumber, this.deviceId || 'Unknown')
-      .setCharacteristic(this.platform.api.hap.Characteristic.FirmwareRevision, device.firmwareVersion || device.firmware_version || '1.0.0');
-    
-    // Get or create the switch service
-    this.switchService = this.accessory.getService(this.platform.api.hap.Service.Switch) 
-      || this.accessory.addService(this.platform.api.hap.Service.Switch);
-    
-    this.switchService.setCharacteristic(this.platform.api.hap.Characteristic.Name, this.name);
-    
-    this.switchService.getCharacteristic(this.platform.api.hap.Characteristic.On)
+
+    // Latest state from PetLibro
+    this.real = {};
+    this.base = {};
+    this.hasState = false;
+
+    const { Service, Characteristic } = this.hap;
+    const feature = (key) => this.config[key] !== false;
+
+    this.accessory.getService(Service.AccessoryInformation)
+      .setCharacteristic(Characteristic.Manufacturer, 'PetLibro')
+      .setCharacteristic(Characteristic.Model, this.model)
+      .setCharacteristic(Characteristic.SerialNumber, this.deviceId || 'Unknown')
+      .setCharacteristic(Characteristic.FirmwareRevision, device.firmwareVersion || device.firmware_version || '1.0.0');
+
+    // Feed switch (the original service, no subtype)
+    this.switchService = this.accessory.services.find((s) => s.UUID === Service.Switch.UUID && !s.subtype)
+      || this.accessory.addService(Service.Switch, this.name);
+    this.switchService.setCharacteristic(Characteristic.Name, this.name);
+    this.switchService.setPrimaryService(true);
+    this.switchService.getCharacteristic(Characteristic.On)
       .onGet(this.getOn.bind(this))
       .onSet(this.setOn.bind(this));
-    
+
+    // Food Low sensor: "Detected" when the hopper is running low
+    this.foodService = this.optionalService(feature('foodLowSensor'), Service.OccupancySensor, 'foodlow', 'Food Low');
+    if (this.foodService) {
+      this.foodService.getCharacteristic(Characteristic.OccupancyDetected)
+        .onGet(() => this.stateOrFail(() => this.foodLowValue()));
+    }
+
+    // Feeder Problem sensor: dispenser blocked, door error or device fault
+    this.problemService = this.optionalService(feature('problemSensor'), Service.OccupancySensor, 'problem', 'Feeder Problem');
+    if (this.problemService) {
+      this.problemService.getCharacteristic(Characteristic.OccupancyDetected)
+        .onGet(() => this.stateOrFail(() => (this.problems().length ? 1 : 0)));
+    }
+
+    // Backup battery
+    this.batteryService = this.optionalService(feature('battery'), Service.Battery, 'battery', 'Battery');
+
+    // Desiccant life, shown like a filter (reset from Home resets it on the feeder)
+    this.desiccantService = this.optionalService(feature('desiccant'), Service.FilterMaintenance, 'desiccant', 'Desiccant');
+    if (this.desiccantService) {
+      if (!this.desiccantService.testCharacteristic(Characteristic.FilterLifeLevel)) {
+        this.desiccantService.addOptionalCharacteristic(Characteristic.FilterLifeLevel);
+      }
+      this.desiccantService.getCharacteristic(Characteristic.ResetFilterIndication)
+        .onSet(async () => {
+          await this.command('Desiccant reset', '/device/device/desiccantReset',
+            { deviceSn: this.deviceId, requestId: this.generateRequestId(), timeout: 5000 });
+          this.real.remainingDesiccantDays = this.real.changeDesiccantFrequency;
+          this.refresh();
+          setTimeout(() => this.poll(), 5000);
+        });
+    }
+
+    // Switches for settings
+    this.scheduleService = this.settingSwitch(feature('scheduleSwitch'), 'schedule', 'Feeding Schedule',
+      () => !!this.base.enableFeedingPlan,
+      (on) => this.command(`Feeding schedule ${on ? 'on' : 'off'}`, '/device/setting/updateFeedingPlanSwitch',
+        { deviceSn: this.deviceId, enable: on }).then(() => { this.base.enableFeedingPlan = on; }));
+    this.lightService = this.settingSwitch(feature('lightSwitch'), 'light', 'Indicator Light',
+      () => !!this.real.lightSwitch,
+      (on) => this.command(`Indicator light ${on ? 'on' : 'off'}`, '/device/setting/updateLightingSetting',
+        { deviceSn: this.deviceId, lightSwitch: on, lightAgingType: 1, lightingStartTime: null, lightingEndTime: null })
+        .then(() => { this.real.lightSwitch = on; }));
+    this.soundService = this.settingSwitch(feature('soundSwitch'), 'sound', 'Sounds',
+      () => !!this.real.soundSwitch,
+      (on) => this.command(`Sounds ${on ? 'on' : 'off'}`, '/device/setting/updateSoundSetting',
+        { deviceSn: this.deviceId, soundSwitch: on, soundAgingType: 1, soundStartTime: null, soundEndTime: null })
+        .then(() => { this.real.soundSwitch = on; }));
+
     this.log.info(`Initialized feeder: ${this.name} (${this.deviceId})`);
+
+    // Poll PetLibro for state
+    const seconds = Math.max(30, parseInt(this.config.pollInterval, 10) || 60);
+    this.poll();
+    this.pollTimer = setInterval(() => this.poll(), seconds * 1000);
+    platform.api.on('shutdown', () => clearInterval(this.pollTimer));
   }
-  
+
+  /** Add (or keep) a service when enabled, remove it when disabled. */
+  optionalService(enabled, type, subtype, label) {
+    const { Characteristic } = this.hap;
+    const existing = this.accessory.getServiceById(type, subtype);
+    if (!enabled) {
+      if (existing) {
+        this.accessory.removeService(existing);
+      }
+      return null;
+    }
+    const service = existing || this.accessory.addService(type, label, subtype);
+    service.setCharacteristic(Characteristic.Name, label);
+    if (!service.testCharacteristic(Characteristic.ConfiguredName)) {
+      service.addOptionalCharacteristic(Characteristic.ConfiguredName);
+    }
+    if (!existing) {
+      service.setCharacteristic(Characteristic.ConfiguredName, label);
+    }
+    if (!this.switchService.linkedServices.includes(service)) {
+      this.switchService.addLinkedService(service);
+    }
+    return service;
+  }
+
+  settingSwitch(enabled, subtype, label, get, set) {
+    const { Service, Characteristic } = this.hap;
+    const service = this.optionalService(enabled, Service.Switch, subtype, label);
+    if (service) {
+      service.getCharacteristic(Characteristic.On)
+        .onGet(() => this.stateOrFail(get))
+        .onSet(async (value) => {
+          try {
+            await set(!!value);
+          } finally {
+            setTimeout(() => this.refresh(), 100);
+          }
+        });
+    }
+    return service;
+  }
+
+  /** Return a value from the last poll, or "Not Responding" if we have none or the feeder is offline. */
+  stateOrFail(fn) {
+    if (!this.hasState || this.real.online === false) {
+      throw new this.hap.HapStatusError(this.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+    }
+    return fn();
+  }
+
+  foodLowValue() {
+    const low = this.real.surplusGrain === false || this.real.warehouseSurplusGrain === 'LACK'
+      || this.real.warehouseSurplusGrain === 'EMPTY';
+    return low ? 1 : 0;
+  }
+
+  problems() {
+    const r = this.real;
+    const list = [];
+    if (r.grainOutletState === false) {
+      list.push('dispenser blocked');
+    }
+    if (r.barnDoorError === true || (r.doorErrorState && r.doorErrorState !== 'NORMAL')) {
+      list.push(`door error (${r.doorErrorState || 'barn door'})`);
+    }
+    if (r.errorState === true) {
+      list.push('device error');
+    }
+    if (r.deviceStoppedWorking === true) {
+      list.push('stopped working');
+    }
+    return list;
+  }
+
+  async poll() {
+    try {
+      const [real, base] = await Promise.all([
+        this.platform.apiPost('/device/device/realInfo', { id: this.deviceId, deviceSn: this.deviceId }),
+        this.platform.apiPost('/device/device/baseInfo', { id: this.deviceId, deviceSn: this.deviceId }),
+      ]);
+      const before = this.summary();
+      this.real = real || {};
+      this.base = base || {};
+      const wasMissing = !this.hasState;
+      this.hasState = true;
+      const after = this.summary();
+      if (wasMissing || before !== after) {
+        this.log.info(`[${this.name}] ${after}`);
+      }
+      this.refresh();
+    } catch (error) {
+      this.log.warn(`[${this.name}] Could not read feeder state: ${error.message}`);
+    }
+  }
+
+  summary() {
+    if (!this.hasState) {
+      return '';
+    }
+    const r = this.real;
+    const problems = this.problems();
+    return [
+      r.online === false ? 'OFFLINE' : 'online',
+      `food ${this.foodLowValue() ? 'LOW' : 'ok'}`,
+      problems.length ? `PROBLEM: ${problems.join(', ')}` : 'no problems',
+      `battery ${r.electricQuantity ?? '?'}%`,
+      `desiccant ${r.remainingDesiccantDays ?? '?'}/${r.changeDesiccantFrequency ?? '?'} days`,
+      `schedule ${this.base.enableFeedingPlan ? 'on' : 'off'}`,
+      `light ${r.lightSwitch ? 'on' : 'off'}`,
+      `sounds ${r.soundSwitch ? 'on' : 'off'}`,
+    ].join(', ');
+  }
+
+  /** Push the latest state to HomeKit. */
+  refresh() {
+    if (!this.hasState) {
+      return;
+    }
+    const { Characteristic: C } = this.hap;
+    const r = this.real;
+    const offline = r.online === false;
+    const fault = offline ? C.StatusFault.GENERAL_FAULT : C.StatusFault.NO_FAULT;
+
+    if (this.foodService) {
+      this.foodService.updateCharacteristic(C.OccupancyDetected, this.foodLowValue());
+      this.foodService.updateCharacteristic(C.StatusFault, fault);
+    }
+    if (this.problemService) {
+      this.problemService.updateCharacteristic(C.OccupancyDetected, this.problems().length ? 1 : 0);
+      this.problemService.updateCharacteristic(C.StatusFault, fault);
+    }
+    if (this.batteryService && typeof r.electricQuantity === 'number') {
+      const level = Math.max(0, Math.min(100, r.electricQuantity));
+      this.batteryService.updateCharacteristic(C.BatteryLevel, level);
+      this.batteryService.updateCharacteristic(C.StatusLowBattery,
+        (r.batteryState === 'low' || level <= 20) ? C.StatusLowBattery.BATTERY_LEVEL_LOW : C.StatusLowBattery.BATTERY_LEVEL_NORMAL);
+      // The backup is ordinary (non-rechargeable) batteries
+      this.batteryService.updateCharacteristic(C.ChargingState, C.ChargingState.NOT_CHARGEABLE);
+    }
+    if (this.desiccantService && typeof r.remainingDesiccantDays === 'number') {
+      const total = r.changeDesiccantFrequency > 0 ? r.changeDesiccantFrequency : 30;
+      const life = Math.max(0, Math.min(100, Math.round((r.remainingDesiccantDays / total) * 100)));
+      this.desiccantService.updateCharacteristic(C.FilterLifeLevel, life);
+      this.desiccantService.updateCharacteristic(C.FilterChangeIndication,
+        r.remainingDesiccantDays <= 1 ? C.FilterChangeIndication.CHANGE_FILTER : C.FilterChangeIndication.FILTER_OK);
+    }
+    if (this.scheduleService) {
+      this.scheduleService.updateCharacteristic(C.On, !!this.base.enableFeedingPlan);
+    }
+    if (this.lightService) {
+      this.lightService.updateCharacteristic(C.On, !!r.lightSwitch);
+    }
+    if (this.soundService) {
+      this.soundService.updateCharacteristic(C.On, !!r.soundSwitch);
+    }
+  }
+
+  /** Send a setting command; on failure tell HomeKit so the switch flips back. */
+  async command(label, path, body) {
+    try {
+      await this.platform.apiPost(path, body);
+      this.log.info(`[${this.name}] ${label}`);
+    } catch (error) {
+      this.log.error(`[${this.name}] ${label} failed: ${error.message}`);
+      throw new this.hap.HapStatusError(this.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+    }
+  }
+
   async getOn() {
-    // Always return false since this is a momentary switch for feeding
+    // Momentary switch for feeding
     return false;
   }
-  
+
   async setOn(value) {
     if (value) {
       this.log(`[${this.name}] Feed button tapped! Triggering manual feeding...`);
-      
+
       try {
         await this.triggerFeeding();
         this.log(`[${this.name}] Feeding command completed successfully`);
-        
-        // Reset switch to off after 1 second (momentary behavior)
+
         setTimeout(() => {
-          this.switchService
-            .getCharacteristic(this.platform.api.hap.Characteristic.On)
-            .updateValue(false);
+          this.switchService.getCharacteristic(this.hap.Characteristic.On).updateValue(false);
         }, 1000);
+        // Pick up the new food level / any jam shortly after dispensing
+        setTimeout(() => this.poll(), 15000);
       } catch (error) {
         this.log.error(`[${this.name}] Failed to trigger feeding:`, error.message);
-        
-        // Reset switch to off immediately on error
+
         setTimeout(() => {
-          this.switchService
-            .getCharacteristic(this.platform.api.hap.Characteristic.On)
-            .updateValue(false);
+          this.switchService.getCharacteristic(this.hap.Characteristic.On).updateValue(false);
         }, 100);
       }
     }
   }
-  
+
   async triggerFeeding() {
-    await this.platform.ensureAuthenticated();
-    
     if (!this.deviceId) {
       throw new Error('Device ID not found - cannot send feed command');
     }
-    
+
     const portions = parseInt(this.config.portions || 1);
     this.log(`[${this.name}] Sending manual feed command (${portions} portion(s))`);
-    
-    const feedData = {
+
+    await this.platform.apiPost('/device/device/manualFeeding', {
       deviceSn: this.deviceId,
       grainNum: portions,
-      requestId: this.generateRequestId()
-    };
-    
-    const response = await axios.post(`${this.platform.baseUrl}/device/device/manualFeeding`, feedData, {
-      headers: {
-        ...PETLIBRO_CLIENT_HEADERS,
-        'Content-Type': 'application/json',
-        'token': this.platform.accessToken,
-        'timezone': this.config.timezone || 'America/New_York'
-      },
-      timeout: 15000
-    });
-    
-    if (response.status === 200) {
-      if (typeof response.data === 'number' || 
-          (response.data && response.data.code === 0) ||
-          response.data === 0) {
-        this.log(`[${this.name}] Manual feeding triggered successfully!`);
-        return;
-      }
-    }
-    
-    throw new Error(`Feed command failed with status ${response.status}`);
+      requestId: this.generateRequestId(),
+    }, { timeout: 15000, allowEmpty: true });
+    this.log(`[${this.name}] Manual feeding triggered successfully!`);
   }
-  
+
   generateRequestId() {
     return Math.random().toString(36).substring(2, 15) + Math.random().toString(36).substring(2, 15);
-  }
-  
-  getServices() {
-    return [this.informationService, this.switchService];
   }
 }

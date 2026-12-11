@@ -1,0 +1,136 @@
+{
+  "pluginAlias": "PetLibroPlatform",
+  "pluginType": "platform",
+  "singular": true,
+  "headerDisplay": "Control PetLibro smart feeders from Apple Home: manual feeding, food level, dispenser problems, battery, desiccant, schedule, light and sounds.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "title": "Name",
+        "type": "string",
+        "default": "Pet Feeder",
+        "description": "Name for this plugin in the Homebridge log"
+      },
+      "email": {
+        "title": "Email",
+        "type": "string",
+        "format": "email",
+        "required": true,
+        "description": "PetLibro account email. Use a second account that the feeder is shared with: PetLibro allows one login at a time, so using your main account logs your phone out."
+      },
+      "password": {
+        "title": "Password",
+        "type": "string",
+        "required": true,
+        "x-schema-form": {
+          "type": "password"
+        },
+        "description": "PetLibro account password"
+      },
+      "portions": {
+        "title": "Portions per feed",
+        "type": "integer",
+        "default": 1,
+        "minimum": 1,
+        "maximum": 10,
+        "description": "Portions dispensed when you turn on the feed switch (1-10)"
+      },
+      "timezone": {
+        "title": "Timezone",
+        "type": "string",
+        "default": "America/New_York",
+        "description": "Your timezone (e.g. America/Toronto, Europe/London)"
+      },
+      "country": {
+        "title": "Country",
+        "type": "string",
+        "default": "US",
+        "description": "Your country code (e.g. US, CA, UK)"
+      },
+      "pollInterval": {
+        "title": "Status update interval (seconds)",
+        "type": "integer",
+        "default": 60,
+        "minimum": 30,
+        "maximum": 3600,
+        "description": "How often to read food level, battery and settings from PetLibro"
+      },
+      "foodLowSensor": {
+        "title": "Food Low sensor",
+        "type": "boolean",
+        "default": true,
+        "description": "Shows \"Detected\" when the food hopper is running low"
+      },
+      "problemSensor": {
+        "title": "Feeder Problem sensor",
+        "type": "boolean",
+        "default": true,
+        "description": "Shows \"Detected\" when the dispenser is blocked or the feeder reports an error"
+      },
+      "battery": {
+        "title": "Battery",
+        "type": "boolean",
+        "default": true,
+        "description": "Backup battery level and low-battery warning"
+      },
+      "desiccant": {
+        "title": "Desiccant life",
+        "type": "boolean",
+        "default": true,
+        "description": "Desiccant days left, shown as filter life, with a reset"
+      },
+      "scheduleSwitch": {
+        "title": "Feeding Schedule switch",
+        "type": "boolean",
+        "default": true,
+        "description": "Turn the feeder's feeding schedule on or off"
+      },
+      "lightSwitch": {
+        "title": "Indicator Light switch",
+        "type": "boolean",
+        "default": true,
+        "description": "Turn the feeder's indicator light on or off"
+      },
+      "soundSwitch": {
+        "title": "Sounds switch",
+        "type": "boolean",
+        "default": true,
+        "description": "Turn the feeder's sounds on or off"
+      }
+    }
+  },
+  "layout": [
+    "name",
+    "email",
+    {
+      "key": "password",
+      "type": "password"
+    },
+    "portions",
+    "timezone",
+    "country",
+    {
+      "type": "fieldset",
+      "title": "Apple Home features",
+      "expandable": true,
+      "items": [
+        "foodLowSensor",
+        "problemSensor",
+        "battery",
+        "desiccant",
+        "scheduleSwitch",
+        "lightSwitch",
+        "soundSwitch"
+      ]
+    },
+    {
+      "type": "fieldset",
+      "title": "Advanced",
+      "expandable": true,
+      "items": [
+        "pollInterval"
+      ]
+    }
+  ]
+}

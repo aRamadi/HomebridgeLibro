@@ -13,6 +13,12 @@ A Homebridge plugin that integrates PetLibro smart feeders with Apple HomeKit, a
 - 🛡️ **Robust Error Handling**: Graceful failures that won't break Homebridge
 - 🔐 **Secure Authentication**: Uses the same API as the official PetLibro app
 - 🐾 **Multi-Device Support**: Automatically discovers and adds all feeders linked to your account
+- 🥣 **Food Low sensor**: Get a Home notification when the hopper runs low
+- ⚠️ **Feeder Problem sensor**: Alerts when the dispenser is blocked or the feeder reports an error
+- 🔋 **Battery**: Backup battery level and low-battery warning
+- 💧 **Desiccant life**: Days left shown as filter life, with reset from the Home app
+- 📅 **Feeding Schedule, Indicator Light and Sounds switches**
+- 🔁 **Automatic re-login** if PetLibro signs the plugin out
 
 ## Supported Devices
 
@@ -78,6 +84,14 @@ Add the following to your Homebridge `config.json` in the `platforms` section:
 | `portions` | No | `1` | Number of portions per feeding (1-10) |
 | `timezone` | No | `"America/New_York"` | Your timezone |
 | `country` | No | `"US"` | Your country code |
+| `pollInterval` | No | `60` | Seconds between status updates (30-3600) |
+| `foodLowSensor` | No | `true` | Food Low sensor |
+| `problemSensor` | No | `true` | Feeder Problem sensor |
+| `battery` | No | `true` | Battery level |
+| `desiccant` | No | `true` | Desiccant life (as filter) |
+| `scheduleSwitch` | No | `true` | Feeding Schedule switch |
+| `lightSwitch` | No | `true` | Indicator Light switch |
+| `soundSwitch` | No | `true` | Sounds switch |
 
 ## Multi-Device Support
 
@@ -114,6 +128,20 @@ Before configuring the plugin:
 2. Tap the switch to trigger a manual feeding
 3. The switch automatically turns off after 1 second (momentary behavior)
 4. Check Homebridge logs to confirm feeding was successful
+
+All other controls appear inside the same feeder tile:
+
+| In Apple Home | What it does |
+|---|---|
+| **Food Low** (sensor) | "Detected" when food is low; turn on notifications for it in the Home app |
+| **Feeder Problem** (sensor) | "Detected" if the dispenser is blocked, the door has an error, or the feeder reports a fault |
+| **Battery** | Backup battery level; low-battery warning at 20% |
+| **Desiccant** | Desiccant life as a percentage; "Reset" in the Home app resets it on the feeder |
+| **Feeding Schedule** | Turn the feeding schedule on or off (e.g. while away or at the vet) |
+| **Indicator Light** / **Sounds** | Turn the feeder's light or sounds on or off |
+
+State is read from PetLibro every 60 seconds by default. The log shows a one-line summary whenever something changes.
+These extra features have been tested on the Granary Smart Camera Feeder (PLAF203); other models may report fewer of them. You can turn each one off in the plugin settings.
 
 ## Troubleshooting
 

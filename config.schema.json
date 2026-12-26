@@ -40,7 +40,7 @@
         "title": "Timezone",
         "type": "string",
         "default": "America/New_York",
-        "description": "Your timezone (e.g. America/Toronto, Europe/London)"
+        "description": "Your timezone (e.g. America/New_York, Europe/London)"
       },
       "country": {
         "title": "Country",

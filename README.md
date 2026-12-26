@@ -1,9 +1,19 @@
 # Homebridge PetLibro Smart Feeder
 
-[![npm version](https://badge.fury.io/js/homebridge-petlibro.svg)](https://badge.fury.io/js/homebridge-petlibro)
-[![npm downloads](https://img.shields.io/npm/dt/homebridge-petlibro.svg)](https://www.npmjs.com/package/homebridge-petlibro)
-
 A Homebridge plugin that integrates PetLibro smart feeders with Apple HomeKit, allowing you to trigger manual feeding sessions directly from your iOS Home app.
+
+## About this fork
+
+This is a fork of [HomebridgeLibro](https://github.com/praveensharma/HomebridgeLibro) by Praveen Sharma, who wrote the original plugin: sign-in, feeder discovery and manual feeding. This fork adds:
+
+- Food Low and Feeder Problem sensors
+- Backup battery level and low-battery warning
+- Desiccant life, with reset from the Home app
+- Feeding Schedule, Indicator Light and Sounds switches
+- Regular status updates, and automatic re-login if PetLibro signs the plugin out
+- A setting to turn each of the added features off
+
+**This version is not on npm.** The `homebridge-petlibro` package on npm, and in the Homebridge plugin search, is the original plugin without these additions. To get this version, install it from GitHub as shown below.
 
 ## Features
 
@@ -33,17 +43,14 @@ This plugin works with PetLibro feeders that use the main PetLibro app (not PetL
 
 ## Installation
 
-### Option 1: Homebridge Config UI X (Recommended)
-
-1. Search for "PetLibro" in the Homebridge Config UI X plugin store
-2. Install the plugin
-3. Configure using the web interface
-
-### Option 2: Command Line
+Open the terminal in the Homebridge UI and run this from your Homebridge storage folder (usually `/var/lib/homebridge`):
 
 ```bash
-npm install -g homebridge-petlibro
+cd /var/lib/homebridge
+npm install git+https://github.com/aRamadi/HomebridgeLibro.git
 ```
+
+Then restart Homebridge. It uses the same plugin and platform names as the original, so it replaces the original if you already have it, and your existing settings keep working.
 
 ## Configuration
 
@@ -194,7 +201,7 @@ This plugin uses the same API endpoints as the official PetLibro mobile applicat
 
 Found a bug or want to contribute? 
 
-1. Check existing [issues](https://github.com/yourusername/homebridge-petlibro/issues)
+1. If the problem also happens in the original plugin, check its [issues](https://github.com/praveensharma/HomebridgeLibro/issues). Please don't report problems with the features added by this fork there.
 2. Create a detailed bug report with:
    - Homebridge logs
    - Device model
@@ -216,9 +223,6 @@ MIT License - see [LICENSE](LICENSE) file for details.
 
 ## Acknowledgments
 
+- Original plugin, [HomebridgeLibro](https://github.com/praveensharma/HomebridgeLibro), by Praveen Sharma
 - Based on the [HomeAssistant PetLibro integration](https://github.com/jjjonesjr33/petlibro) by jjjonesjr33
 - Built for the [Homebridge](https://homebridge.io/) platform
-
----
-
-**Enjoying this plugin?** ⭐ Star the repository and consider [supporting the project](https://paypal.me/yourusername)!

@@ -6,13 +6,10 @@
   "main": "index.js",
   "author": "Praveen Sharma <97845+praveensharma@users.noreply.github.com>",
   "license": "MIT",
-  "homepage": "https://github.com/praveensharma/HomebridgeLibro#readme",
+  "homepage": "https://github.com/aRamadi/HomebridgeLibro#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/praveensharma/HomebridgeLibro.git"
-  },
-  "bugs": {
-    "url": "https://github.com/praveensharma/HomebridgeLibro/issues"
+    "url": "git+https://github.com/aRamadi/HomebridgeLibro.git"
   },
   "keywords": [
     "homebridge-plugin",
